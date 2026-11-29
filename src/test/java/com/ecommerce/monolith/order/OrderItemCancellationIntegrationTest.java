@@ -1,0 +1,72 @@
+package com.ecommerce.monolith.order;
+
+import com.ecommerce.monolith.order.entity.OrderItemCancellation;
+import com.ecommerce.monolith.order.repository.OrderItemCancellationRepository;
+import com.ecommerce.monolith.support.AbstractIntegrationTest;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.orm.ObjectOptimisticLockingFailureException;
+
+import java.util.UUID;
+import java.util.concurrent.*;
+
+import static org.assertj.core.api.Assertions.*;
+
+class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
+    @Autowired
+    private OrderItemCancellationRepository repository;
+
+    @Test
+    void concurrentSameUserKeyCreatesOneHistoryAndCanBeReplayed() throws Exception {
+        String key = UUID.randomUUID().toString();
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        Callable<Boolean> insert = () -> {
+            if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+            try {
+                repository.saveAndFlush(OrderItemCancellation.requested(1L, 2L, 3L, key));
+                return true;
+            } catch (DataIntegrityViolationException duplicate) {
+                return false;
+            }
+        };
+        try {
+            var first = executor.submit(insert);
+            var second = executor.submit(insert);
+            start.countDown();
+            assertThat(java.util.List.of(first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(true, false);
+            var stored = repository.findByUserIdAndIdempotencyKey(1L, key).orElseThrow();
+            assertThat(stored.matchesTarget(2L, 3L)).isTrue();
+            assertThat(stored.matchesTarget(2L, 4L)).isFalse();
+            stored.complete();
+            repository.saveAndFlush(stored);
+            var replay = repository.findByUserIdAndIdempotencyKey(1L, key).orElseThrow();
+            assertThat(replay.getStatus()).isEqualTo(OrderItemCancellation.Status.COMPLETED);
+            assertThat(replay.getRequestedAt()).isNotNull();
+            assertThat(replay.getProcessedAt()).isNotNull();
+            repository.saveAndFlush(OrderItemCancellation.requested(2L, 2L, 3L, key));
+            assertThat(repository.findByUserIdAndIdempotencyKey(2L, key)).isPresent();
+            assertThatThrownBy(() -> repository.saveAndFlush(
+                    OrderItemCancellation.requested(1L, 2L, 4L, key)))
+                    .isInstanceOf(DataIntegrityViolationException.class);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void staleResultCannotOverwriteCompletedHistory() {
+        var saved = repository.saveAndFlush(OrderItemCancellation.requested(1L, 2L, 3L, UUID.randomUUID().toString()));
+        var first = repository.findById(saved.getCancellationId()).orElseThrow();
+        var stale = repository.findById(saved.getCancellationId()).orElseThrow();
+        first.complete();
+        repository.saveAndFlush(first);
+        stale.fail("stale failure");
+        assertThatThrownBy(() -> repository.saveAndFlush(stale))
+                .isInstanceOf(ObjectOptimisticLockingFailureException.class);
+        assertThat(repository.findById(saved.getCancellationId()).orElseThrow().getStatus())
+                .isEqualTo(OrderItemCancellation.Status.COMPLETED);
+    }
+}
