@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import lombok.Data;
 
 import java.util.List;
@@ -58,6 +59,14 @@ public class OrderRequest {
     public static class StatusUpdate {
         @NotNull(message = "주문 상태는 필수입니다")
         private String status;  // CONFIRMED, PROCESSING, SHIPPED, DELIVERED, CANCELLED
+    }
+
+    /** 라인의 수량 전체를 취소한다. 사용자 ID는 인증 정보, 대상 ID는 URL에서 받는다. */
+    @Data
+    public static class CancelItem {
+        @NotBlank(message = "취소 요청 키는 필수입니다")
+        @Size(max = 100, message = "취소 요청 키는 100자 이하여야 합니다")
+        private String idempotencyKey;
     }
 
     @Data
