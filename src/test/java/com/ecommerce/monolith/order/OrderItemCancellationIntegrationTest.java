@@ -56,6 +56,32 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
         }
     }
 
+    @Autowired
+    private org.springframework.transaction.support.TransactionTemplate transactionTemplate;
+
+    @Test
+    void concurrentPreparationReturnsSameHistoryWithoutUniqueViolation() throws Exception {
+        var loader = org.mockito.Mockito.mock(
+                com.ecommerce.monolith.order.service.OrderItemCancellationTargetLoader.class);
+        var service = new com.ecommerce.monolith.order.service.OrderItemCancellationPreparationService(repository, loader);
+        String key = UUID.randomUUID().toString();
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        Callable<Long> prepare = () -> {
+            if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+            return transactionTemplate.execute(status -> service.prepare(1L, 2L, 3L, key).getCancellationId());
+        };
+        try {
+            var first = executor.submit(prepare);
+            var second = executor.submit(prepare);
+            start.countDown();
+            assertThat(first.get(20, TimeUnit.SECONDS)).isEqualTo(second.get(20, TimeUnit.SECONDS));
+            org.mockito.Mockito.verify(loader, org.mockito.Mockito.times(1)).load(1L, 2L, 3L);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
     @Test
     void staleResultCannotOverwriteCompletedHistory() {
         var saved = repository.saveAndFlush(OrderItemCancellation.requested(1L, 2L, 3L, UUID.randomUUID().toString()));
