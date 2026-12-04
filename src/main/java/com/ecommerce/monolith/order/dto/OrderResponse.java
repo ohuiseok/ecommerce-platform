@@ -2,6 +2,7 @@ package com.ecommerce.monolith.order.dto;
 
 import com.ecommerce.monolith.order.entity.Order;
 import com.ecommerce.monolith.order.entity.OrderItem;
+import com.ecommerce.monolith.order.entity.OrderItemCancellation;
 import com.ecommerce.monolith.order.entity.ShippingAddress;
 import lombok.Builder;
 import lombok.Data;
@@ -12,6 +13,32 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 public class OrderResponse {
+
+    /** 재요청에도 저장된 취소 이력의 최초 처리 결과를 반환한다. */
+    @Data
+    @Builder
+    public static class ItemCancellationInfo {
+        private Long cancellationId;
+        private Long orderId;
+        private Long orderItemId;
+        private OrderItemCancellation.Status status;
+        private LocalDateTime requestedAt;
+        private LocalDateTime processedAt;
+        private String failureReason;
+
+        public static ItemCancellationInfo from(OrderItemCancellation cancellation) {
+            return ItemCancellationInfo.builder()
+                    .cancellationId(cancellation.getCancellationId())
+                    .orderId(cancellation.getOrderId())
+                    .orderItemId(cancellation.getOrderItemId())
+                    .status(cancellation.getStatus())
+                    .requestedAt(cancellation.getRequestedAt())
+                    .processedAt(cancellation.getProcessedAt())
+                    .failureReason(cancellation.getFailureReason())
+                    .build();
+        }
+    }
+
 
     @Data
     @Builder
