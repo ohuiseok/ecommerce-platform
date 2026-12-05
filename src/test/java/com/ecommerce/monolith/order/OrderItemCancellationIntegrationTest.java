@@ -83,6 +83,36 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void concurrentProcessingCompletesSameHistoryAndTransitionsLineOnce() throws Exception {
+        var loader = org.mockito.Mockito.mock(
+                com.ecommerce.monolith.order.service.OrderItemCancellationTargetLoader.class);
+        var item = org.mockito.Mockito.spy(com.ecommerce.monolith.order.entity.OrderItem.builder().build());
+        org.mockito.Mockito.when(loader.load(1L, 2L, 3L)).thenReturn(item);
+        var preparation = new com.ecommerce.monolith.order.service.OrderItemCancellationPreparationService(repository, loader);
+        var processing = new com.ecommerce.monolith.order.service.OrderItemCancellationProcessingService(preparation, loader);
+        String key = UUID.randomUUID().toString();
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        Callable<Long> process = () -> {
+            if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+            return transactionTemplate.execute(status -> processing.process(1L, 2L, 3L, key).getCancellationId());
+        };
+        try {
+            var first = executor.submit(process);
+            var second = executor.submit(process);
+            start.countDown();
+            assertThat(first.get(20, TimeUnit.SECONDS)).isEqualTo(second.get(20, TimeUnit.SECONDS));
+            org.mockito.Mockito.verify(item, org.mockito.Mockito.times(1)).updateStatus(
+                    com.ecommerce.monolith.order.entity.OrderItem.OrderItemStatus.CANCELLED);
+            var stored = repository.findByUserIdAndIdempotencyKey(1L, key).orElseThrow();
+            assertThat(stored.getStatus()).isEqualTo(OrderItemCancellation.Status.COMPLETED);
+            assertThat(stored.getProcessedAt()).isNotNull();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     void staleResultCannotOverwriteCompletedHistory() {
         var saved = repository.saveAndFlush(OrderItemCancellation.requested(1L, 2L, 3L, UUID.randomUUID().toString()));
         var first = repository.findById(saved.getCancellationId()).orElseThrow();
