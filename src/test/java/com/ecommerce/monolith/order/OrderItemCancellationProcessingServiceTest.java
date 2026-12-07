@@ -19,13 +19,15 @@ import static org.mockito.Mockito.*;
 class OrderItemCancellationProcessingServiceTest {
     private final OrderItemCancellationPreparationService preparation = mock(OrderItemCancellationPreparationService.class);
     private final OrderItemCancellationTargetLoader loader = mock(OrderItemCancellationTargetLoader.class);
+    private final com.ecommerce.monolith.product.service.ProductService products =
+            mock(com.ecommerce.monolith.product.service.ProductService.class);
     private final OrderItemCancellationProcessingService service =
-            new OrderItemCancellationProcessingService(preparation, loader);
+            new OrderItemCancellationProcessingService(preparation, loader, products);
 
     @Test
     void requestedLineIsCancelledAndReplayPreservesFirstResult() {
         var cancellation = OrderItemCancellation.requested(1L, 2L, 3L, "key");
-        var item = OrderItem.builder().orderItemId(3L).quantity(2).build();
+        var item = OrderItem.builder().orderItemId(3L).productId(4L).quantity(2).build();
         when(preparation.prepare(1L, 2L, 3L, "key")).thenReturn(cancellation);
         when(loader.load(1L, 2L, 3L)).thenReturn(item);
         assertThat(service.process(1L, 2L, 3L, "key")).isSameAs(cancellation);
@@ -36,6 +38,9 @@ class OrderItemCancellationProcessingServiceTest {
         assertThat(service.process(1L, 2L, 3L, "key")).isSameAs(cancellation);
         assertThat(cancellation.getProcessedAt()).isEqualTo(processedAt);
         verify(loader, times(1)).load(1L, 2L, 3L);
+        verify(products, times(1)).updateStock(eq(4L), argThat(request ->
+                request.getQuantity() == 2 && request.getOperation() ==
+                        com.ecommerce.monolith.product.dto.ProductRequest.Operation.INCREASE));
     }
 
     @Test
@@ -46,7 +51,7 @@ class OrderItemCancellationProcessingServiceTest {
         assertThat(service.process(1L, 2L, 3L, "key")).isSameAs(cancellation);
         assertThat(cancellation.getStatus()).isEqualTo(OrderItemCancellation.Status.FAILED);
         assertThat(cancellation.getFailureReason()).isEqualTo("기존 실패");
-        verifyNoInteractions(loader);
+        verifyNoInteractions(loader, products);
     }
 
     @Test
@@ -57,6 +62,18 @@ class OrderItemCancellationProcessingServiceTest {
         assertThatThrownBy(() -> service.process(1L, 2L, 3L, "key")).isInstanceOf(BusinessException.class);
         assertThat(cancellation.getStatus()).isEqualTo(OrderItemCancellation.Status.REQUESTED);
         assertThat(cancellation.getProcessedAt()).isNull();
+        verifyNoInteractions(products);
+    }
+
+    @Test
+    void stockFailurePropagatesToRollBackEnclosingTransaction() {
+        var cancellation = OrderItemCancellation.requested(1L, 2L, 3L, "key");
+        var item = OrderItem.builder().productId(4L).quantity(2).build();
+        when(preparation.prepare(1L, 2L, 3L, "key")).thenReturn(cancellation);
+        when(loader.load(1L, 2L, 3L)).thenReturn(item);
+        when(products.updateStock(eq(4L), any())).thenThrow(new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
+        assertThatThrownBy(() -> service.process(1L, 2L, 3L, "key")).isInstanceOf(BusinessException.class);
+        verify(products).updateStock(eq(4L), any());
     }
 
     @Test
@@ -67,6 +84,6 @@ class OrderItemCancellationProcessingServiceTest {
         var proxy = (OrderItemCancellationProcessingService) factory.getProxy();
         assertThatThrownBy(() -> proxy.process(1L, 2L, 3L, "key"))
                 .isInstanceOf(IllegalTransactionStateException.class);
-        verifyNoInteractions(preparation, loader);
+        verifyNoInteractions(preparation, loader, products);
     }
 }

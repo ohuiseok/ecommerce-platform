@@ -82,14 +82,24 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
         }
     }
 
+    @Autowired
+    private com.ecommerce.monolith.product.repository.ProductRepository products;
+
+    @Autowired
+    private com.ecommerce.monolith.product.service.ProductService productService;
+
     @Test
     void concurrentProcessingCompletesSameHistoryAndTransitionsLineOnce() throws Exception {
         var loader = org.mockito.Mockito.mock(
                 com.ecommerce.monolith.order.service.OrderItemCancellationTargetLoader.class);
-        var item = org.mockito.Mockito.spy(com.ecommerce.monolith.order.entity.OrderItem.builder().build());
+        var product = products.saveAndFlush(com.ecommerce.monolith.product.entity.Product.builder()
+                .name("취소 재고 복구").price(java.math.BigDecimal.TEN).stockQuantity(0)
+                .status(com.ecommerce.monolith.product.entity.Product.ProductStatus.OUT_OF_STOCK).build());
+        var item = org.mockito.Mockito.spy(com.ecommerce.monolith.order.entity.OrderItem.builder()
+                .productId(product.getProductId()).quantity(2).build());
         org.mockito.Mockito.when(loader.load(1L, 2L, 3L)).thenReturn(item);
         var preparation = new com.ecommerce.monolith.order.service.OrderItemCancellationPreparationService(repository, loader);
-        var processing = new com.ecommerce.monolith.order.service.OrderItemCancellationProcessingService(preparation, loader);
+        var processing = new com.ecommerce.monolith.order.service.OrderItemCancellationProcessingService(preparation, loader, productService);
         String key = UUID.randomUUID().toString();
         var start = new CountDownLatch(1);
         var executor = Executors.newFixedThreadPool(2);
@@ -104,12 +114,38 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
             assertThat(first.get(20, TimeUnit.SECONDS)).isEqualTo(second.get(20, TimeUnit.SECONDS));
             org.mockito.Mockito.verify(item, org.mockito.Mockito.times(1)).updateStatus(
                     com.ecommerce.monolith.order.entity.OrderItem.OrderItemStatus.CANCELLED);
+            transactionTemplate.executeWithoutResult(status -> processing.process(1L, 2L, 3L, key));
+            var restored = products.findById(product.getProductId()).orElseThrow();
+            assertThat(restored.getStockQuantity()).isEqualTo(2);
+            assertThat(restored.getStatus()).isEqualTo(
+                    com.ecommerce.monolith.product.entity.Product.ProductStatus.ACTIVE);
             var stored = repository.findByUserIdAndIdempotencyKey(1L, key).orElseThrow();
             assertThat(stored.getStatus()).isEqualTo(OrderItemCancellation.Status.COMPLETED);
             assertThat(stored.getProcessedAt()).isNotNull();
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void enclosingTransactionRollbackRestoresStockAndRemovesHistory() {
+        var product = products.saveAndFlush(com.ecommerce.monolith.product.entity.Product.builder()
+                .name("취소 롤백").price(java.math.BigDecimal.TEN).stockQuantity(5).build());
+        var loader = org.mockito.Mockito.mock(
+                com.ecommerce.monolith.order.service.OrderItemCancellationTargetLoader.class);
+        var item = com.ecommerce.monolith.order.entity.OrderItem.builder()
+                .productId(product.getProductId()).quantity(2).build();
+        org.mockito.Mockito.when(loader.load(1L, 2L, 3L)).thenReturn(item);
+        var preparation = new com.ecommerce.monolith.order.service.OrderItemCancellationPreparationService(repository, loader);
+        var processing = new com.ecommerce.monolith.order.service.OrderItemCancellationProcessingService(
+                preparation, loader, productService);
+        String key = UUID.randomUUID().toString();
+        assertThatThrownBy(() -> transactionTemplate.executeWithoutResult(status -> {
+            processing.process(1L, 2L, 3L, key);
+            throw new IllegalStateException("상위 취소 처리 실패");
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(products.findById(product.getProductId()).orElseThrow().getStockQuantity()).isEqualTo(5);
+        assertThat(repository.findByUserIdAndIdempotencyKey(1L, key)).isEmpty();
     }
 
     @Test
