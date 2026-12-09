@@ -148,6 +148,54 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
         assertThat(repository.findByUserIdAndIdempotencyKey(1L, key)).isEmpty();
     }
 
+    @Autowired
+    private com.ecommerce.monolith.order.service.OrderItemCancellationService cancellationService;
+
+    @Autowired
+    private com.ecommerce.monolith.order.repository.OrderRepository orders;
+
+    @Test
+    void entryServiceStartsTransactionAndReplaysCommittedResult() {
+        var product = products.saveAndFlush(com.ecommerce.monolith.product.entity.Product.builder()
+                .name("취소 진입점").price(java.math.BigDecimal.TEN).stockQuantity(0).build());
+        var order = com.ecommerce.monolith.order.entity.Order.builder()
+                .userId(1L).totalAmount(java.math.BigDecimal.TEN).build();
+        order.addOrderItem(com.ecommerce.monolith.order.entity.OrderItem.builder()
+                .productId(product.getProductId()).productName(product.getName())
+                .price(java.math.BigDecimal.TEN).quantity(1).build());
+        orders.saveAndFlush(order);
+        Long itemId = order.getOrderItems().get(0).getOrderItemId();
+        String key = UUID.randomUUID().toString();
+
+        var first = cancellationService.cancel(1L, order.getOrderId(), itemId, key);
+        var replay = cancellationService.cancel(1L, order.getOrderId(), itemId, key);
+        assertThat(first.getStatus()).isEqualTo(OrderItemCancellation.Status.COMPLETED);
+        assertThat(replay).usingRecursiveComparison().isEqualTo(first);
+        assertThat(products.findById(product.getProductId()).orElseThrow().getStockQuantity()).isEqualTo(1);
+        transactionTemplate.executeWithoutResult(status -> assertThat(
+                orders.findById(order.getOrderId()).orElseThrow().getOrderItems().get(0).getStatus())
+                .isEqualTo(com.ecommerce.monolith.order.entity.OrderItem.OrderItemStatus.CANCELLED));
+    }
+
+    @Test
+    void entryServiceRollsBackLineAndHistoryWhenStockRestoreFails() {
+        var order = com.ecommerce.monolith.order.entity.Order.builder()
+                .userId(1L).totalAmount(java.math.BigDecimal.TEN).build();
+        order.addOrderItem(com.ecommerce.monolith.order.entity.OrderItem.builder()
+                .productId(Long.MAX_VALUE).productName("삭제된 상품")
+                .price(java.math.BigDecimal.TEN).quantity(1).build());
+        orders.saveAndFlush(order);
+        Long itemId = order.getOrderItems().get(0).getOrderItemId();
+        String key = UUID.randomUUID().toString();
+
+        assertThatThrownBy(() -> cancellationService.cancel(1L, order.getOrderId(), itemId, key))
+                .isInstanceOf(com.ecommerce.monolith.common.exception.BusinessException.class);
+        assertThat(repository.findByUserIdAndIdempotencyKey(1L, key)).isEmpty();
+        transactionTemplate.executeWithoutResult(status -> assertThat(
+                orders.findById(order.getOrderId()).orElseThrow().getOrderItems().get(0).getStatus())
+                .isEqualTo(com.ecommerce.monolith.order.entity.OrderItem.OrderItemStatus.ORDERED));
+    }
+
     @Test
     void staleResultCannotOverwriteCompletedHistory() {
         var saved = repository.saveAndFlush(OrderItemCancellation.requested(1L, 2L, 3L, UUID.randomUUID().toString()));

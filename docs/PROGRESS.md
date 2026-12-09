@@ -221,6 +221,8 @@
 
 - 2026-12-07: Phase 7 첫 항목의 하위 단계인 결제 전 라인 취소의 재고 1회 복구를 완료했다. 재고 벌크 갱신이 영속성 컨텍스트를 비우기 전에 라인 취소와 이력 완료 상태를 flush하도록 처리 순서를 수정했다. 동일 키 동시 요청·재요청 시 재고 1회 복구와 품절 해제, 상위 트랜잭션 실패 시 재고·취소 이력 롤백을 검증했고 `./gradlew test`를 통과했다. 사용자 API 연결과 주문·쿠폰 복구는 후속 작업으로 유지한다.
 
+- 2026-12-09: Phase 7 첫 항목의 하위 단계인 `OrderItemCancellationService` 상위 취소 트랜잭션 진입 서비스를 완료했다. 라인 취소·재고 복구·이력 응답 변환을 단일 트랜잭션으로 연결하고, 취소 이력 시각을 PostgreSQL과 같은 마이크로초 정밀도로 생성해 최초 응답과 동일 키 재요청 응답이 일치하도록 수정했다. 트랜잭션 없는 호출의 저장·재요청 및 재고 복구 실패 시 라인·이력 롤백 통합 검증을 포함한 `./gradlew test`를 통과했다. 주문·쿠폰 복구 연동과 사용자 API 연결은 후속 작업으로 유지한다.
+
 ## 다음 작업
 
 아래 목록은 자동 작업 프롬프트에서 하나씩 선택해 처리하기 위한 실행 큐다. 한 번에 하나의 항목만 진행하고, 항목이 크면 가장 작은 검증 가능한 하위 단계 하나만 처리한다. 테스트가 통과해 커밋한 항목은 `완료`로 옮기고 이 목록에서 제거한다.
@@ -235,7 +237,7 @@
 
 ### Phase 7: 부분 취소와 환불
 
-- 구현된 `OrderItemCancellationValidator`를 사용해 `ORDERED` 라인 전체를 취소하는 사용자 API를 연결한다. (소유권·소속·상태 검증, 요청 DTO·멱등성 키 입력 검증 및 트랜잭션 내 잠금 조회·검증 및 멱등적 요청 준비 서비스·취소 이력 기반 응답 DTO 완료, 라인 상태·취소 이력 처리 서비스 및 재고 1회 복구 완료, 상위 취소 트랜잭션의 주문·쿠폰 복구 연동·컨트롤러 연결 남음)
+- 구현된 `OrderItemCancellationValidator`를 사용해 `ORDERED` 라인 전체를 취소하는 사용자 API를 연결한다. (소유권·소속·상태 검증, 요청 DTO·멱등성 키 입력 검증 및 트랜잭션 내 잠금 조회·검증 및 멱등적 요청 준비 서비스·취소 이력 기반 응답 DTO 완료, 라인 상태·취소 이력 처리 서비스 및 재고 1회 복구·상위 취소 트랜잭션 진입 서비스 완료, 주문·쿠폰 복구 연동·컨트롤러 연결 남음)
 - 모든 라인이 취소되면 주문을 `CANCELLED`로 전이하고, 일부만 취소되면 주문 전체 상태를 유지한다.
 - 전체 라인 취소 시에만 사용한 쿠폰을 복구하도록 변경한다.
 - `Refund`와 환불 상태·idempotency key를 저장하는 모델을 추가한다.
@@ -327,3 +329,5 @@
 - 2026-11-26: Phase 6 첫 항목인 결제 실패·만료 복구 시 주문 라인 상태 갱신을 구현했다. 사용자 취소와 공통 라인 취소 로직을 사용하고 복구 재시도 단위 테스트 및 사용자 취소/결제 실패/만료 경쟁 시 라인 상태 통합 검증을 보강했다. `./gradlew test`는 136개 중 1개 실패했다. `PaymentApprovalExpirationConcurrencyIntegrationTest.paymentApprovalAndPendingExpirationDoNotLeavePaymentOrderMismatch`의 156행에서 만료된 주문 라인을 기존 `ORDERED`로 기대하지만 실제로는 새 동작에 따라 `CANCELLED`로 저장되어 실패했다. 해당 기존 테스트의 기대값을 변경하지 못한 것이 원인이며 완료 처리와 커밋·push는 보류한다.
 
 - 2026-12-06: Phase 7 첫 항목의 하위 단계로 결제 전 라인 취소의 재고 1회 복구를 `OrderItemCancellationProcessingService`에 연결하고 정상·재요청·재고 복구 실패 단위 테스트 및 실제 DB 재고 동시 요청·상위 트랜잭션 롤백 통합 테스트를 추가했다. 최종 소스의 `./gradlew test`는 167개 중 1개 실패했다. `OrderItemCancellationIntegrationTest.concurrentProcessingCompletesSameHistoryAndTransitionsLineOnce`에서 두 번째 요청이 `CANCELLED -> CANCELLED` 전이를 시도했다. `ProductRepository.increaseStock`의 `clearAutomatically = true`가 취소 이력을 영속성 컨텍스트에서 분리하여, 재고 복구 후 호출한 `cancellation.complete()`가 DB에 반영되지 않고 이력이 `REQUESTED`로 남는 것이 원인이다. 완료 처리와 커밋·push는 보류한다.
+
+- 2026-12-08: Phase 7 첫 항목의 하위 단계로 `OrderItemCancellationService` 상위 트랜잭션 진입 서비스를 구현했다. 기존 라인 취소·재고 복구 처리와 취소 이력 응답 변환을 단일 트랜잭션으로 호출하며 사용자 API에는 아직 노출하지 않는다. 트랜잭션 없는 호출의 저장·동일 키 재요청 및 재고 복구 실패 시 라인·이력 롤백 통합 테스트를 추가했다. `./gradlew test`는 169개 중 1개 실패했다. `OrderItemCancellationIntegrationTest.entryServiceStartsTransactionAndReplaysCommittedResult`의 응답 전체 비교에서 최초 응답의 `requestedAt`·`processedAt`은 나노초 정밀도지만 PostgreSQL 재조회 응답은 마이크로초 정밀도여서 달랐다. 롤백 테스트는 통과했으며, 시각 정밀도 차이를 처리한 뒤 재검증해야 한다. 완료 처리와 커밋·push는 보류한다.

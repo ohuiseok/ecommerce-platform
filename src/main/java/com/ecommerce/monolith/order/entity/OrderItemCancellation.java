@@ -6,6 +6,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 
 @Entity
 @Table(name = "order_item_cancellations", uniqueConstraints = @UniqueConstraint(
@@ -58,7 +59,7 @@ public class OrderItemCancellation {
         request.orderItemId = orderItemId;
         request.idempotencyKey = key;
         request.status = Status.REQUESTED;
-        request.requestedAt = LocalDateTime.now();
+        request.requestedAt = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
         return request;
     }
 
@@ -86,6 +87,6 @@ public class OrderItemCancellation {
         }
         status = target;
         failureReason = reason;
-        processedAt = LocalDateTime.now();
+        processedAt = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS);
     }
 }
