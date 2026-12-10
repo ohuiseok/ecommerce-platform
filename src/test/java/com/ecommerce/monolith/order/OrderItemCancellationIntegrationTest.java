@@ -98,6 +98,8 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
         var item = org.mockito.Mockito.spy(com.ecommerce.monolith.order.entity.OrderItem.builder()
                 .productId(product.getProductId()).quantity(2).build());
         org.mockito.Mockito.when(loader.load(1L, 2L, 3L)).thenReturn(item);
+        var parent = com.ecommerce.monolith.order.entity.Order.builder().build();
+        parent.addOrderItem(item);
         var preparation = new com.ecommerce.monolith.order.service.OrderItemCancellationPreparationService(repository, loader);
         var processing = new com.ecommerce.monolith.order.service.OrderItemCancellationProcessingService(preparation, loader, productService);
         String key = UUID.randomUUID().toString();
@@ -136,6 +138,8 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
         var item = com.ecommerce.monolith.order.entity.OrderItem.builder()
                 .productId(product.getProductId()).quantity(2).build();
         org.mockito.Mockito.when(loader.load(1L, 2L, 3L)).thenReturn(item);
+        var parent = com.ecommerce.monolith.order.entity.Order.builder().build();
+        parent.addOrderItem(item);
         var preparation = new com.ecommerce.monolith.order.service.OrderItemCancellationPreparationService(repository, loader);
         var processing = new com.ecommerce.monolith.order.service.OrderItemCancellationProcessingService(
                 preparation, loader, productService);
@@ -191,9 +195,52 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
         assertThatThrownBy(() -> cancellationService.cancel(1L, order.getOrderId(), itemId, key))
                 .isInstanceOf(com.ecommerce.monolith.common.exception.BusinessException.class);
         assertThat(repository.findByUserIdAndIdempotencyKey(1L, key)).isEmpty();
+        assertThat(orders.findById(order.getOrderId()).orElseThrow().getStatus())
+                .isEqualTo(com.ecommerce.monolith.order.entity.Order.OrderStatus.PENDING);
         transactionTemplate.executeWithoutResult(status -> assertThat(
                 orders.findById(order.getOrderId()).orElseThrow().getOrderItems().get(0).getStatus())
                 .isEqualTo(com.ecommerce.monolith.order.entity.OrderItem.OrderItemStatus.ORDERED));
+    }
+
+    @Test
+    void partialCancellationKeepsOrderPendingAndConcurrentFinalRequestsCancelOrder() throws Exception {
+        var product = products.saveAndFlush(com.ecommerce.monolith.product.entity.Product.builder()
+                .name("부분 취소 주문 집계").price(java.math.BigDecimal.TEN).stockQuantity(0).build());
+        var order = com.ecommerce.monolith.order.entity.Order.builder()
+                .userId(1L).totalAmount(java.math.BigDecimal.valueOf(20)).build();
+        for (int i = 0; i < 2; i++) {
+            order.addOrderItem(com.ecommerce.monolith.order.entity.OrderItem.builder()
+                    .productId(product.getProductId()).productName(product.getName())
+                    .price(java.math.BigDecimal.TEN).quantity(1).build());
+        }
+        orders.saveAndFlush(order);
+        Long firstId = order.getOrderItems().get(0).getOrderItemId();
+        Long lastId = order.getOrderItems().get(1).getOrderItemId();
+        cancellationService.cancel(1L, order.getOrderId(), firstId, UUID.randomUUID().toString());
+        assertThat(orders.findById(order.getOrderId()).orElseThrow().getStatus())
+                .isEqualTo(com.ecommerce.monolith.order.entity.Order.OrderStatus.PENDING);
+
+        String key = UUID.randomUUID().toString();
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        Callable<com.ecommerce.monolith.order.dto.OrderResponse.ItemCancellationInfo> cancel = () -> {
+            if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+            return cancellationService.cancel(1L, order.getOrderId(), lastId, key);
+        };
+        try {
+            var first = executor.submit(cancel);
+            var second = executor.submit(cancel);
+            start.countDown();
+            assertThat(first.get(20, TimeUnit.SECONDS)).usingRecursiveComparison()
+                    .isEqualTo(second.get(20, TimeUnit.SECONDS));
+            assertThat(cancellationService.cancel(1L, order.getOrderId(), lastId, key).getStatus())
+                    .isEqualTo(OrderItemCancellation.Status.COMPLETED);
+            assertThat(orders.findById(order.getOrderId()).orElseThrow().getStatus())
+                    .isEqualTo(com.ecommerce.monolith.order.entity.Order.OrderStatus.CANCELLED);
+            assertThat(products.findById(product.getProductId()).orElseThrow().getStockQuantity()).isEqualTo(2);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test

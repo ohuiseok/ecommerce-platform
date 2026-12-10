@@ -30,6 +30,8 @@ class OrderItemCancellationProcessingServiceTest {
         var item = OrderItem.builder().orderItemId(3L).productId(4L).quantity(2).build();
         when(preparation.prepare(1L, 2L, 3L, "key")).thenReturn(cancellation);
         when(loader.load(1L, 2L, 3L)).thenReturn(item);
+        var parent = com.ecommerce.monolith.order.entity.Order.builder().build();
+        parent.addOrderItem(item);
         assertThat(service.process(1L, 2L, 3L, "key")).isSameAs(cancellation);
         var processedAt = cancellation.getProcessedAt();
         assertThat(item.getStatus()).isEqualTo(OrderItem.OrderItemStatus.CANCELLED);
@@ -71,6 +73,8 @@ class OrderItemCancellationProcessingServiceTest {
         var item = OrderItem.builder().productId(4L).quantity(2).build();
         when(preparation.prepare(1L, 2L, 3L, "key")).thenReturn(cancellation);
         when(loader.load(1L, 2L, 3L)).thenReturn(item);
+        var parent = com.ecommerce.monolith.order.entity.Order.builder().build();
+        parent.addOrderItem(item);
         when(products.updateStock(eq(4L), any())).thenThrow(new BusinessException(ErrorCode.PRODUCT_NOT_FOUND));
         assertThatThrownBy(() -> service.process(1L, 2L, 3L, "key")).isInstanceOf(BusinessException.class);
         verify(products).updateStock(eq(4L), any());

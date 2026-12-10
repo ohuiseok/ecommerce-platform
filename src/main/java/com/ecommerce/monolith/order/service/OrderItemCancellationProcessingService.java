@@ -1,5 +1,6 @@
 package com.ecommerce.monolith.order.service;
 
+import com.ecommerce.monolith.order.entity.Order;
 import com.ecommerce.monolith.order.entity.OrderItem;
 import com.ecommerce.monolith.order.entity.OrderItemCancellation;
 import com.ecommerce.monolith.product.dto.ProductRequest;
@@ -16,7 +17,7 @@ public class OrderItemCancellationProcessingService {
     private final OrderItemCancellationTargetLoader targetLoader;
     private final ProductService productService;
 
-    /** 주문·쿠폰 복구를 담당할 상위 취소 트랜잭션에서 호출하는 라인 취소·재고 복구 단계다. */
+    /** 상위 취소 트랜잭션에서 라인·주문 상태와 재고를 함께 반영한다. 쿠폰 복구는 후속 단계다. */
     @Transactional(propagation = Propagation.MANDATORY)
     public OrderItemCancellation process(Long userId, Long orderId, Long itemId, String key) {
         var cancellation = preparationService.prepare(userId, orderId, itemId, key);
@@ -25,6 +26,11 @@ public class OrderItemCancellationProcessingService {
         }
         var item = targetLoader.load(userId, orderId, itemId);
         item.updateStatus(OrderItem.OrderItemStatus.CANCELLED);
+        var order = item.getOrder();
+        if (order.getOrderItems().stream()
+                .allMatch(line -> line.getStatus() == OrderItem.OrderItemStatus.CANCELLED)) {
+            order.updateStatus(Order.OrderStatus.CANCELLED);
+        }
         var stockUpdate = new ProductRequest.StockUpdate();
         stockUpdate.setQuantity(item.getQuantity());
         stockUpdate.setOperation(ProductRequest.Operation.INCREASE);
