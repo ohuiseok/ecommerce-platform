@@ -15,6 +15,28 @@ import static org.assertj.core.api.Assertions.*;
 
 class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
     @Autowired
+    private com.ecommerce.monolith.coupon.service.CouponService couponService;
+
+    @Autowired
+    private com.ecommerce.monolith.coupon.repository.CouponRepository couponRepository;
+
+    @Autowired
+    private com.ecommerce.monolith.coupon.repository.UserCouponRepository userCoupons;
+
+    private com.ecommerce.monolith.coupon.entity.UserCoupon usedCoupon(Long orderId) {
+        var now = java.time.LocalDateTime.now();
+        var coupon = couponRepository.saveAndFlush(com.ecommerce.monolith.coupon.entity.Coupon.builder()
+                .code(UUID.randomUUID().toString()).name("취소 복구 쿠폰")
+                .discountType(com.ecommerce.monolith.coupon.entity.Coupon.DiscountType.FIXED_AMOUNT)
+                .discountValue(java.math.BigDecimal.ONE).validFrom(now.minusDays(1))
+                .validUntil(now.plusDays(1)).build());
+        var issued = com.ecommerce.monolith.coupon.entity.UserCoupon.builder()
+                .userId(1L).coupon(coupon).issuedAt(now).build();
+        issued.use(orderId);
+        return userCoupons.saveAndFlush(issued);
+    }
+
+    @Autowired
     private OrderItemCancellationRepository repository;
 
     @Test
@@ -101,7 +123,7 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
         var parent = com.ecommerce.monolith.order.entity.Order.builder().build();
         parent.addOrderItem(item);
         var preparation = new com.ecommerce.monolith.order.service.OrderItemCancellationPreparationService(repository, loader);
-        var processing = new com.ecommerce.monolith.order.service.OrderItemCancellationProcessingService(preparation, loader, productService);
+        var processing = new com.ecommerce.monolith.order.service.OrderItemCancellationProcessingService(preparation, loader, productService, couponService);
         String key = UUID.randomUUID().toString();
         var start = new CountDownLatch(1);
         var executor = Executors.newFixedThreadPool(2);
@@ -142,7 +164,7 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
         parent.addOrderItem(item);
         var preparation = new com.ecommerce.monolith.order.service.OrderItemCancellationPreparationService(repository, loader);
         var processing = new com.ecommerce.monolith.order.service.OrderItemCancellationProcessingService(
-                preparation, loader, productService);
+                preparation, loader, productService, couponService);
         String key = UUID.randomUUID().toString();
         assertThatThrownBy(() -> transactionTemplate.executeWithoutResult(status -> {
             processing.process(1L, 2L, 3L, key);
@@ -189,11 +211,16 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
                 .productId(Long.MAX_VALUE).productName("삭제된 상품")
                 .price(java.math.BigDecimal.TEN).quantity(1).build());
         orders.saveAndFlush(order);
+        var coupon = usedCoupon(order.getOrderId());
+        order.setUserCouponId(coupon.getUserCouponId());
+        orders.saveAndFlush(order);
         Long itemId = order.getOrderItems().get(0).getOrderItemId();
         String key = UUID.randomUUID().toString();
 
         assertThatThrownBy(() -> cancellationService.cancel(1L, order.getOrderId(), itemId, key))
                 .isInstanceOf(com.ecommerce.monolith.common.exception.BusinessException.class);
+        assertThat(userCoupons.findById(coupon.getUserCouponId()).orElseThrow().getStatus())
+                .isEqualTo(com.ecommerce.monolith.coupon.entity.UserCoupon.CouponStatus.USED);
         assertThat(repository.findByUserIdAndIdempotencyKey(1L, key)).isEmpty();
         assertThat(orders.findById(order.getOrderId()).orElseThrow().getStatus())
                 .isEqualTo(com.ecommerce.monolith.order.entity.Order.OrderStatus.PENDING);
@@ -214,12 +241,17 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
                     .price(java.math.BigDecimal.TEN).quantity(1).build());
         }
         orders.saveAndFlush(order);
+        var coupon = usedCoupon(order.getOrderId());
+        order.setUserCouponId(coupon.getUserCouponId());
+        orders.saveAndFlush(order);
         Long firstId = order.getOrderItems().get(0).getOrderItemId();
         Long lastId = order.getOrderItems().get(1).getOrderItemId();
         cancellationService.cancel(1L, order.getOrderId(), firstId, UUID.randomUUID().toString());
         assertThat(orders.findById(order.getOrderId()).orElseThrow().getStatus())
                 .isEqualTo(com.ecommerce.monolith.order.entity.Order.OrderStatus.PENDING);
 
+        assertThat(userCoupons.findById(coupon.getUserCouponId()).orElseThrow().getStatus())
+                .isEqualTo(com.ecommerce.monolith.coupon.entity.UserCoupon.CouponStatus.USED);
         String key = UUID.randomUUID().toString();
         var start = new CountDownLatch(1);
         var executor = Executors.newFixedThreadPool(2);
@@ -237,6 +269,11 @@ class OrderItemCancellationIntegrationTest extends AbstractIntegrationTest {
                     .isEqualTo(OrderItemCancellation.Status.COMPLETED);
             assertThat(orders.findById(order.getOrderId()).orElseThrow().getStatus())
                     .isEqualTo(com.ecommerce.monolith.order.entity.Order.OrderStatus.CANCELLED);
+            var restoredCoupon = userCoupons.findById(coupon.getUserCouponId()).orElseThrow();
+            assertThat(restoredCoupon.getStatus())
+                    .isEqualTo(com.ecommerce.monolith.coupon.entity.UserCoupon.CouponStatus.ISSUED);
+            assertThat(restoredCoupon.getUsedAt()).isNull();
+            assertThat(restoredCoupon.getOrderId()).isNull();
             assertThat(products.findById(product.getProductId()).orElseThrow().getStockQuantity()).isEqualTo(2);
         } finally {
             executor.shutdownNow();

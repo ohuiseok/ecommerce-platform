@@ -21,8 +21,10 @@ class OrderItemCancellationProcessingServiceTest {
     private final OrderItemCancellationTargetLoader loader = mock(OrderItemCancellationTargetLoader.class);
     private final com.ecommerce.monolith.product.service.ProductService products =
             mock(com.ecommerce.monolith.product.service.ProductService.class);
+    private final com.ecommerce.monolith.coupon.service.CouponService coupons =
+            mock(com.ecommerce.monolith.coupon.service.CouponService.class);
     private final OrderItemCancellationProcessingService service =
-            new OrderItemCancellationProcessingService(preparation, loader, products);
+            new OrderItemCancellationProcessingService(preparation, loader, products, coupons);
 
     @Test
     void requestedLineIsCancelledAndReplayPreservesFirstResult() {
@@ -30,7 +32,7 @@ class OrderItemCancellationProcessingServiceTest {
         var item = OrderItem.builder().orderItemId(3L).productId(4L).quantity(2).build();
         when(preparation.prepare(1L, 2L, 3L, "key")).thenReturn(cancellation);
         when(loader.load(1L, 2L, 3L)).thenReturn(item);
-        var parent = com.ecommerce.monolith.order.entity.Order.builder().build();
+        var parent = com.ecommerce.monolith.order.entity.Order.builder().userCouponId(5L).build();
         parent.addOrderItem(item);
         assertThat(service.process(1L, 2L, 3L, "key")).isSameAs(cancellation);
         var processedAt = cancellation.getProcessedAt();
@@ -39,10 +41,24 @@ class OrderItemCancellationProcessingServiceTest {
         assertThat(processedAt).isNotNull();
         assertThat(service.process(1L, 2L, 3L, "key")).isSameAs(cancellation);
         assertThat(cancellation.getProcessedAt()).isEqualTo(processedAt);
+        verify(coupons, times(1)).restoreCoupon(5L);
         verify(loader, times(1)).load(1L, 2L, 3L);
         verify(products, times(1)).updateStock(eq(4L), argThat(request ->
                 request.getQuantity() == 2 && request.getOperation() ==
                         com.ecommerce.monolith.product.dto.ProductRequest.Operation.INCREASE));
+    }
+
+    @Test
+    void partialCancellationDoesNotRestoreCoupon() {
+        var cancellation = OrderItemCancellation.requested(1L, 2L, 3L, "key");
+        var item = OrderItem.builder().productId(4L).quantity(1).build();
+        var parent = com.ecommerce.monolith.order.entity.Order.builder().userCouponId(5L).build();
+        parent.addOrderItem(item);
+        parent.addOrderItem(OrderItem.builder().productId(4L).quantity(1).build());
+        when(preparation.prepare(1L, 2L, 3L, "key")).thenReturn(cancellation);
+        when(loader.load(1L, 2L, 3L)).thenReturn(item);
+        service.process(1L, 2L, 3L, "key");
+        verifyNoInteractions(coupons);
     }
 
     @Test
@@ -88,6 +104,6 @@ class OrderItemCancellationProcessingServiceTest {
         var proxy = (OrderItemCancellationProcessingService) factory.getProxy();
         assertThatThrownBy(() -> proxy.process(1L, 2L, 3L, "key"))
                 .isInstanceOf(IllegalTransactionStateException.class);
-        verifyNoInteractions(preparation, loader, products);
+        verifyNoInteractions(preparation, loader, products, coupons);
     }
 }

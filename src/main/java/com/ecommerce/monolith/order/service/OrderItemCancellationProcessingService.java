@@ -16,8 +16,9 @@ public class OrderItemCancellationProcessingService {
     private final OrderItemCancellationPreparationService preparationService;
     private final OrderItemCancellationTargetLoader targetLoader;
     private final ProductService productService;
+    private final com.ecommerce.monolith.coupon.service.CouponService couponService;
 
-    /** 상위 취소 트랜잭션에서 라인·주문 상태와 재고를 함께 반영한다. 쿠폰 복구는 후속 단계다. */
+    /** 상위 취소 트랜잭션에서 라인·주문 상태와 재고·쿠폰을 함께 반영한다. */
     @Transactional(propagation = Propagation.MANDATORY)
     public OrderItemCancellation process(Long userId, Long orderId, Long itemId, String key) {
         var cancellation = preparationService.prepare(userId, orderId, itemId, key);
@@ -30,6 +31,9 @@ public class OrderItemCancellationProcessingService {
         if (order.getOrderItems().stream()
                 .allMatch(line -> line.getStatus() == OrderItem.OrderItemStatus.CANCELLED)) {
             order.updateStatus(Order.OrderStatus.CANCELLED);
+            if (order.getUserCouponId() != null) {
+                couponService.restoreCoupon(order.getUserCouponId());
+            }
         }
         var stockUpdate = new ProductRequest.StockUpdate();
         stockUpdate.setQuantity(item.getQuantity());
