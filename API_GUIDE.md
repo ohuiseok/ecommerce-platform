@@ -270,6 +270,17 @@ curl -X PUT http://localhost:8080/api/orders/1/status \
   }'
 ```
 
+결제 전 주문 라인 전체 수량 취소 (주문 소유자 전용):
+
+```bash
+curl -X POST http://localhost:8080/api/orders/1/items/1/cancel \
+  -H "Authorization: Bearer $USER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"idempotencyKey":"cancel-order-1-item-1"}'
+```
+
+`PENDING` 주문의 `ORDERED` 라인만 취소할 수 있습니다. 키는 공백이 아닌 100자 이하 문자열이며 사용자별로 유일합니다. 같은 키와 대상으로 재요청하면 최초 처리 이력(`cancellationId`, `orderId`, `orderItemId`, `status`, `requestedAt`, `processedAt`, `failureReason`)을 반환합니다. 다른 대상에 키를 재사용하면 409, 타인 주문은 403, 주문에 없는 라인은 404, 취소 불가 상태는 409를 반환합니다. 취소 시 해당 라인의 재고를 한 번 복구하고, 마지막 라인이 취소되면 주문도 취소하며 사용 쿠폰을 복구합니다.
+
 주문 취소:
 
 ```bash

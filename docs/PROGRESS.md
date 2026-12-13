@@ -227,6 +227,8 @@
 
 - 2026-12-11: Phase 7 첫 항목의 하위 단계인 라인 취소 시 쿠폰 복구 연동을 완료했다. 전체 라인이 `CANCELLED`일 때만 사용 쿠폰을 재고·주문 상태와 같은 트랜잭션에서 복구한다. 부분 취소 시 쿠폰 유지, 동일 키 재요청 시 복구 1회, 마지막 라인 동시 요청 및 재고 복구 실패 시 쿠폰 변경 롤백 검증을 포함한 `./gradlew test`를 통과했다. 같은 내용을 중복 기재한 쿠폰 복구 항목도 실행 큐에서 제거했으며 사용자 API 컨트롤러 연결은 후속 작업으로 유지한다.
 
+- 2026-12-13: Phase 7 첫 항목인 결제 전 라인 취소 사용자 API 연결을 완료했다. `POST /api/orders/{orderId}/items/{itemId}/cancel`에서 기존 상위 취소 서비스를 호출하고 인증·소유권·멱등성 키 입력 검증, 존재하지 않는 라인, 동일 키 응답 재현 및 재고·주문·라인 상태를 HTTP 통합 테스트로 검증했다. 지난 실패의 취소 불가 상태 기대값을 기존 정책에 맞는 HTTP 409로 수정한 소스로 `./gradlew test`를 통과했으며 API 안내도 추가했다.
+
 ## 다음 작업
 
 아래 목록은 자동 작업 프롬프트에서 하나씩 선택해 처리하기 위한 실행 큐다. 한 번에 하나의 항목만 진행하고, 항목이 크면 가장 작은 검증 가능한 하위 단계 하나만 처리한다. 테스트가 통과해 커밋한 항목은 `완료`로 옮기고 이 목록에서 제거한다.
@@ -241,7 +243,6 @@
 
 ### Phase 7: 부분 취소와 환불
 
-- 구현된 `OrderItemCancellationValidator`를 사용해 `ORDERED` 라인 전체를 취소하는 사용자 API를 연결한다. (소유권·소속·상태 검증, 요청 DTO·멱등성 키 입력 검증 및 트랜잭션 내 잠금 조회·검증 및 멱등적 요청 준비 서비스·취소 이력 기반 응답 DTO 완료, 라인 상태·취소 이력 처리 서비스 및 재고 1회 복구·상위 취소 트랜잭션 진입 서비스 완료, 주문 상태 반영·쿠폰 복구 연동 완료, 컨트롤러 연결 남음)
 - `Refund`와 환불 상태·idempotency key를 저장하는 모델을 추가한다.
 - 결제별 누적 환불액과 환불 가능 잔액 검증을 구현한다.
 - Mock PG에 멱등적인 전체·부분 환불 호출을 추가한다.
@@ -333,3 +334,6 @@
 - 2026-12-06: Phase 7 첫 항목의 하위 단계로 결제 전 라인 취소의 재고 1회 복구를 `OrderItemCancellationProcessingService`에 연결하고 정상·재요청·재고 복구 실패 단위 테스트 및 실제 DB 재고 동시 요청·상위 트랜잭션 롤백 통합 테스트를 추가했다. 최종 소스의 `./gradlew test`는 167개 중 1개 실패했다. `OrderItemCancellationIntegrationTest.concurrentProcessingCompletesSameHistoryAndTransitionsLineOnce`에서 두 번째 요청이 `CANCELLED -> CANCELLED` 전이를 시도했다. `ProductRepository.increaseStock`의 `clearAutomatically = true`가 취소 이력을 영속성 컨텍스트에서 분리하여, 재고 복구 후 호출한 `cancellation.complete()`가 DB에 반영되지 않고 이력이 `REQUESTED`로 남는 것이 원인이다. 완료 처리와 커밋·push는 보류한다.
 
 - 2026-12-08: Phase 7 첫 항목의 하위 단계로 `OrderItemCancellationService` 상위 트랜잭션 진입 서비스를 구현했다. 기존 라인 취소·재고 복구 처리와 취소 이력 응답 변환을 단일 트랜잭션으로 호출하며 사용자 API에는 아직 노출하지 않는다. 트랜잭션 없는 호출의 저장·동일 키 재요청 및 재고 복구 실패 시 라인·이력 롤백 통합 테스트를 추가했다. `./gradlew test`는 169개 중 1개 실패했다. `OrderItemCancellationIntegrationTest.entryServiceStartsTransactionAndReplaysCommittedResult`의 응답 전체 비교에서 최초 응답의 `requestedAt`·`processedAt`은 나노초 정밀도지만 PostgreSQL 재조회 응답은 마이크로초 정밀도여서 달랐다. 롤백 테스트는 통과했으며, 시각 정밀도 차이를 처리한 뒤 재검증해야 한다. 완료 처리와 커밋·push는 보류한다.
+
+
+- 2026-12-12: Phase 7 첫 항목인 결제 전 라인 취소 사용자 API를 `POST /api/orders/{orderId}/items/{itemId}/cancel`로 연결하고 기존 상위 취소 서비스를 호출하도록 구현했다. 인증·소유권·키 입력 검증, 존재하지 않는 라인, 동일 키 응답 재현과 재고·주문·라인 상태를 확인하는 HTTP 통합 테스트 및 API 안내를 추가했다. `./gradlew test`는 172개 중 1개 실패했다. `OrderCheckoutIntegrationTest.cancelItemApiValidatesOwnershipAndReplaysResult`의 242행에서 이미 취소된 라인을 새 키로 요청할 때 HTTP 400을 기대했으나 기존 `ORDER_CANCELLATION_NOT_ALLOWED` 정책에 따라 실제로는 409가 반환됐다. 실행 중 테스트 기대값과 API 안내를 409로 수정했지만 이미 컴파일된 테스트에는 반영되지 않았고 수정된 소스를 재검증하지 않았다. 완료 처리와 커밋·push는 보류하며 다음 실행에서 전체 테스트를 재검증해야 한다.

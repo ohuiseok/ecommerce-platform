@@ -194,6 +194,60 @@ class OrderCheckoutIntegrationTest extends AbstractIntegrationTest {
                 .andExpect(status().isConflict());
     }
 
+    @Test
+    void cancelItemApiValidatesOwnershipAndReplaysResult() throws Exception {
+        String owner = registerAndLogin("line-cancel-owner@example.com");
+        String other = registerAndLogin("line-cancel-other@example.com");
+        String admin = login("admin@test.com", "admin1234");
+        Long product = createProduct(admin, "라인 취소 상품", 10000, 5);
+        addToCart(owner, product, 2);
+        Long order = checkout(owner);
+        Long item = jdbcTemplate.queryForObject(
+                "SELECT order_item_id FROM order_items WHERE order_id = ?", Long.class, order);
+        String path = "/api/orders/" + order + "/items/" + item + "/cancel";
+        String body = "{\"idempotencyKey\":\"line-cancel-http\"}";
+
+        mockMvc.perform(post(path).contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().is4xxClientError());
+        for (String token : java.util.List.of(other, admin)) {
+            mockMvc.perform(post(path).header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isForbidden());
+        }
+        for (String invalid : java.util.List.of("{}", "{\"idempotencyKey\":\" \"}",
+                "{\"idempotencyKey\":\"" + "x".repeat(101) + "\"}")) {
+            mockMvc.perform(post(path).header("Authorization", "Bearer " + owner)
+                            .contentType(MediaType.APPLICATION_JSON).content(invalid))
+                    .andExpect(status().isBadRequest());
+        }
+        mockMvc.perform(post("/api/orders/{order}/items/{item}/cancel", order, Long.MAX_VALUE)
+                        .header("Authorization", "Bearer " + owner)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isNotFound());
+        String first = mockMvc.perform(post(path).header("Authorization", "Bearer " + owner)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.orderId").value(order))
+                .andExpect(jsonPath("$.orderItemId").value(item))
+                .andExpect(jsonPath("$.idempotencyKey").doesNotExist())
+                .andReturn().getResponse().getContentAsString();
+        String replay = mockMvc.perform(post(path).header("Authorization", "Bearer " + owner)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(objectMapper.readTree(replay)).isEqualTo(objectMapper.readTree(first));
+        mockMvc.perform(post(path).header("Authorization", "Bearer " + owner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idempotencyKey\":\"another-cancel-key\"}"))
+                .andExpect(status().isConflict());
+        assertThat(jdbcTemplate.queryForObject(
+                "SELECT stock_quantity FROM products WHERE product_id = ?", Integer.class, product)).isEqualTo(5);
+        mockMvc.perform(get("/api/orders/{order}", order).header("Authorization", "Bearer " + owner))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("CANCELLED"))
+                .andExpect(jsonPath("$.orderItems[0].status").value("CANCELLED"));
+    }
+
     private String registerAndLogin(String email) throws Exception {
         mockMvc.perform(post("/api/users/register")
                         .contentType(MediaType.APPLICATION_JSON)

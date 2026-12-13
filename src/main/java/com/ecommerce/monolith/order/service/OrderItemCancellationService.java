@@ -10,7 +10,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class OrderItemCancellationService {
     private final OrderItemCancellationProcessingService processingService;
 
-    /** 라인 취소의 내부 진입점으로, 아직 사용자 API에는 노출하지 않는다. */
+    /** 사용자 라인 취소를 재고·주문·쿠폰 복구와 같은 트랜잭션에서 처리한다. */
     @Transactional
     public OrderResponse.ItemCancellationInfo cancel(Long userId, Long orderId, Long itemId, String key) {
         return OrderResponse.ItemCancellationInfo.from(processingService.process(userId, orderId, itemId, key));

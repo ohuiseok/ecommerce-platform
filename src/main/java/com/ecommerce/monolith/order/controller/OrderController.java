@@ -4,6 +4,7 @@ import com.ecommerce.monolith.order.dto.OrderRequest;
 import com.ecommerce.monolith.order.dto.OrderResponse;
 import com.ecommerce.monolith.order.entity.Order;
 import com.ecommerce.monolith.order.service.OrderService;
+import com.ecommerce.monolith.order.service.OrderItemCancellationService;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.*;
 public class OrderController {
 
     private final OrderService orderService;
+    private final OrderItemCancellationService itemCancellationService;
 
     @PostMapping
     public ResponseEntity<OrderResponse.OrderInfo> createOrder(
@@ -79,6 +81,17 @@ public class OrderController {
             @Valid @RequestBody OrderRequest.StatusUpdate request) {
         OrderResponse.OrderInfo orderInfo = orderService.updateOrderStatus(orderId, request);
         return ResponseEntity.ok(orderInfo);
+    }
+
+    @PostMapping("/{orderId}/items/{itemId}/cancel")
+    public ResponseEntity<OrderResponse.ItemCancellationInfo> cancelItem(
+            @PathVariable Long orderId,
+            @PathVariable Long itemId,
+            @Valid @RequestBody OrderRequest.CancelItem request,
+            Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        return ResponseEntity.ok(itemCancellationService.cancel(
+                userId, orderId, itemId, request.getIdempotencyKey()));
     }
 
     @DeleteMapping("/{orderId}")
