@@ -11,6 +11,11 @@ import java.math.BigDecimal;
 public class UnavailablePgClient implements PgClient {
 
     @Override
+    public PgResult refund(String transactionId, BigDecimal amount, String idempotencyKey) {
+        throw new IllegalStateException("운영 PG 클라이언트가 설정되지 않았습니다.");
+    }
+
+    @Override
     public PgResult charge(BigDecimal amount, Payment.PaymentMethod method, String cardNumber) {
         throw new IllegalStateException("운영 PG 클라이언트가 설정되지 않았습니다.");
     }

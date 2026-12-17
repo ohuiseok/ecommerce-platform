@@ -6,6 +6,8 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -17,8 +19,41 @@ import java.util.UUID;
 @Profile({"local", "test"})
 public class MockPgClient implements PgClient {
 
+    private final Map<String, BigDecimal> remainingAmounts = new HashMap<>();
+    private final Map<String, RefundAttempt> refundAttempts = new HashMap<>();
+
+    private record RefundAttempt(String transactionId, BigDecimal amount, PgResult result) {}
+
+    /** 메모리 기반 모의 PG: 재시작 시 승인 및 환불 이력이 초기화된다. */
     @Override
-    public PgResult charge(BigDecimal amount, Payment.PaymentMethod method, String cardNumber) {
+    public synchronized PgResult refund(String transactionId, BigDecimal amount, String idempotencyKey) {
+        if (transactionId == null || transactionId.isBlank() || amount == null
+                || amount.signum() <= 0 || idempotencyKey == null || idempotencyKey.isBlank()) {
+            return PgResult.failure("환불 거래·금액·멱등성 키가 유효하지 않습니다");
+        }
+        RefundAttempt existing = refundAttempts.get(idempotencyKey);
+        if (existing != null) {
+            if (!existing.transactionId().equals(transactionId) || existing.amount().compareTo(amount) != 0) {
+                return PgResult.failure("동일 환불 키의 거래 또는 금액이 일치하지 않습니다");
+            }
+            return existing.result();
+        }
+        BigDecimal remaining = remainingAmounts.get(transactionId);
+        PgResult result;
+        if (remaining == null) {
+            result = PgResult.failure("승인 거래를 찾을 수 없습니다");
+        } else if (amount.compareTo(remaining) > 0) {
+            result = PgResult.failure("환불 가능 잔액을 초과했습니다");
+        } else {
+            result = PgResult.success("MOCK-REFUND-" + UUID.randomUUID());
+            remainingAmounts.put(transactionId, remaining.subtract(amount));
+        }
+        refundAttempts.put(idempotencyKey, new RefundAttempt(transactionId, amount, result));
+        return result;
+    }
+
+    @Override
+    public synchronized PgResult charge(BigDecimal amount, Payment.PaymentMethod method, String cardNumber) {
         if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
             return PgResult.failure("결제 금액이 유효하지 않습니다");
         }
@@ -30,7 +65,9 @@ public class MockPgClient implements PgClient {
             }
         }
 
-        return PgResult.success("MOCK-" + UUID.randomUUID());
+        String transactionId = "MOCK-" + UUID.randomUUID();
+        remainingAmounts.put(transactionId, amount);
+        return PgResult.success(transactionId);
     }
 
     public PgEvent toEvent(Long orderId, BigDecimal amount, PgResult result) {

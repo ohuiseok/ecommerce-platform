@@ -161,6 +161,11 @@ class PaymentIdempotencyConcurrencyIntegrationTest extends AbstractIntegrationTe
 
     static class ControllablePgClient implements PgClient {
 
+        @Override
+        public PgResult refund(String transactionId, BigDecimal amount, String idempotencyKey) {
+            throw new UnsupportedOperationException("승인 전용 테스트 클라이언트입니다");
+        }
+
         private final AtomicInteger chargeCount = new AtomicInteger();
         private final AtomicReference<PgResult> result =
                 new AtomicReference<>(PgResult.success("MOCK-TX-SUCCESS"));
