@@ -136,6 +136,24 @@ public class Order {
         return totalAmount.subtract(refundedAmount);
     }
 
+    /** 성공 이력의 중복 여부와 주문 잠금은 호출 트랜잭션에서 보장한다. */
+    public void accumulateSuccessfulRefund(BigDecimal amount) {
+        if (amount == null || amount.signum() < 0) {
+            throw new IllegalArgumentException("환불 성공 금액은 0 이상이어야 합니다.");
+        }
+        BigDecimal normalized;
+        try {
+            normalized = amount.setScale(2, java.math.RoundingMode.UNNECESSARY);
+        } catch (ArithmeticException exception) {
+            throw new IllegalArgumentException("환불 성공 금액은 소수 둘째 자리까지 허용합니다.", exception);
+        }
+        BigDecimal accumulated = refundedAmount.add(normalized);
+        if (accumulated.compareTo(totalAmount) > 0) {
+            throw new IllegalArgumentException("누적 환불액은 최초 결제 금액을 초과할 수 없습니다.");
+        }
+        refundedAmount = accumulated;
+    }
+
     /** 결제 성공 여부는 결제 모듈에서 확인한다. 라인별 환불 자격은 별도 검증한다. */
     public BigDecimal getRefundableAmount(boolean paymentCompleted) {
         return paymentCompleted ? getRemainingPaymentAmount() : BigDecimal.ZERO;
