@@ -1,5 +1,7 @@
 package com.ecommerce.monolith.payment;
 
+import com.ecommerce.monolith.order.entity.Order;
+import com.ecommerce.monolith.order.repository.OrderRepository;
 import com.ecommerce.monolith.payment.client.PgClient;
 import com.ecommerce.monolith.payment.entity.Refund;
 import com.ecommerce.monolith.payment.repository.RefundRepository;
@@ -20,11 +22,18 @@ import static org.assertj.core.api.Assertions.*;
 
 class RefundResultIntegrationTest extends AbstractIntegrationTest {
     @Autowired RefundRepository refunds;
+    @Autowired OrderRepository orders;
     @Autowired RefundResultService results;
     @Autowired PlatformTransactionManager transactions;
 
     private Long prepare() {
-        return refunds.saveAndFlush(Refund.requested(1L, 2L, 3L, 4L,
+        var order = orders.saveAndFlush(Order.builder()
+                .userId(1L).totalAmount(new BigDecimal("100")).build());
+        return prepare(order.getOrderId());
+    }
+
+    private Long prepare(Long orderId) {
+        return refunds.saveAndFlush(Refund.requested(1L, 2L, orderId, 4L,
                 BigDecimal.TEN, UUID.randomUUID().toString())).getRefundId();
     }
 
@@ -40,6 +49,8 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
         var replay = refunds.findById(id).orElseThrow();
         assertThat(replay.getStatus()).isEqualTo(Refund.Status.COMPLETED);
         assertThat(replay.getPgRefundId()).isEqualTo("pg-first");
+        assertThat(orders.findById(replay.getOrderId()).orElseThrow().getRefundedAmount())
+                .isEqualByComparingTo("10");
         assertThat(replay.getProcessedAt()).isEqualTo(first.getProcessedAt());
         assertThatThrownBy(() -> results.record(id, PgClient.PgResult.failure("conflict")))
                 .isInstanceOf(IllegalStateException.class);
@@ -68,9 +79,46 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
             assertThat(refund.getPgRefundId()).isEqualTo(success ? "pg-concurrent" : null);
             assertThat(refund.getFailureReason()).isEqualTo(success ? null : "declined");
             assertThat(refund.getVersion()).isEqualTo(1L);
+            assertThat(orders.findById(refund.getOrderId()).orElseThrow().getRefundedAmount())
+                    .isEqualByComparingTo(success ? "10" : "0");
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void differentRefundsForSameOrderAccumulateUnderConcurrentResults() throws Exception {
+        Long first = prepare();
+        Long orderId = refunds.findById(first).orElseThrow().getOrderId();
+        Long second = prepare(orderId);
+        var start = new CountDownLatch(1);
+        var executor = Executors.newFixedThreadPool(2);
+        try {
+            var tasks = java.util.stream.Stream.of(first, second).map(id -> executor.submit(() -> {
+                if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("start timeout");
+                return results.record(id, PgClient.PgResult.success("pg-" + id));
+            })).toList();
+            start.countDown();
+            for (var task : tasks) assertThat(task.get(20, TimeUnit.SECONDS).status())
+                    .isEqualTo(Refund.Status.COMPLETED);
+            assertThat(orders.findById(orderId).orElseThrow().getRefundedAmount())
+                    .isEqualByComparingTo("20");
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void accumulationFailureRollsBackRefundResult() {
+        Long id = prepare();
+        Long orderId = refunds.findById(id).orElseThrow().getOrderId();
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            orders.findByIdForUpdate(orderId).accumulateSuccessfulRefund(new BigDecimal("95"));
+        });
+        assertThatThrownBy(() -> results.record(id, PgClient.PgResult.success("over-limit")))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThat(refunds.findById(id).orElseThrow().getStatus()).isEqualTo(Refund.Status.REQUESTED);
+        assertThat(orders.findById(orderId).orElseThrow().getRefundedAmount()).isEqualByComparingTo("95");
     }
 
     @Test

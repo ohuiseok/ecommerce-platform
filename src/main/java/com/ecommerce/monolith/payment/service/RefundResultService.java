@@ -1,6 +1,7 @@
 package com.ecommerce.monolith.payment.service;
 
 import com.ecommerce.monolith.payment.client.PgClient;
+import com.ecommerce.monolith.order.service.OrderRefundAccumulationService;
 import com.ecommerce.monolith.payment.entity.Refund;
 import com.ecommerce.monolith.payment.repository.RefundRepository;
 import lombok.RequiredArgsConstructor;
@@ -13,14 +14,20 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class RefundResultService {
     private final RefundRepository refunds;
+    private final OrderRefundAccumulationService orderRefunds;
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public RefundPreparationService.PreparedRefund record(Long refundId, PgClient.PgResult result) {
         if (result == null) throw new IllegalArgumentException("PG 환불 결과가 필요합니다.");
         Refund refund = refunds.findByIdForUpdate(refundId).orElseThrow(
                 () -> new IllegalArgumentException("환불 정보를 찾을 수 없습니다."));
-        if (result.success()) refund.complete(result.transactionId());
-        else refund.fail(result.failureReason());
+        boolean firstResult = refund.getStatus() == Refund.Status.REQUESTED;
+        if (result.success()) {
+            refund.complete(result.transactionId());
+            if (firstResult) {
+                orderRefunds.accumulate(refund.getOrderId(), refund.getAmount());
+            }
+        } else refund.fail(result.failureReason());
         return new RefundPreparationService.PreparedRefund(refund.getRefundId(), refund.getStatus());
     }
 }
