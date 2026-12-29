@@ -1,6 +1,7 @@
 package com.ecommerce.monolith.payment;
 
 import com.ecommerce.monolith.order.entity.Order;
+import com.ecommerce.monolith.order.entity.OrderItem;
 import com.ecommerce.monolith.order.repository.OrderRepository;
 import com.ecommerce.monolith.payment.client.PgClient;
 import com.ecommerce.monolith.payment.entity.Refund;
@@ -33,7 +34,16 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
     }
 
     private Long prepare(Long orderId) {
-        return refunds.saveAndFlush(Refund.requested(1L, 2L, orderId, 4L,
+        Long itemId = new TransactionTemplate(transactions).execute(status -> {
+            var order = orders.findByIdForUpdate(orderId);
+            var item = OrderItem.builder().productId(1L).productName("환불 상품")
+                    .price(BigDecimal.TEN).quantity(1)
+                    .status(OrderItem.OrderItemStatus.CONFIRMED).build();
+            order.addOrderItem(item);
+            orders.flush();
+            return item.getOrderItemId();
+        });
+        return refunds.saveAndFlush(Refund.requested(1L, 2L, orderId, itemId,
                 BigDecimal.TEN, UUID.randomUUID().toString())).getRefundId();
     }
 
@@ -52,6 +62,8 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
         assertThat(orders.findById(replay.getOrderId()).orElseThrow().getRefundedAmount())
                 .isEqualByComparingTo("10");
         assertThat(replay.getProcessedAt()).isEqualTo(first.getProcessedAt());
+        assertLineStatus(replay, replay.getStatus() == Refund.Status.COMPLETED
+                ? OrderItem.OrderItemStatus.CANCELLED : OrderItem.OrderItemStatus.CONFIRMED);
         assertThatThrownBy(() -> results.record(id, PgClient.PgResult.failure("conflict")))
                 .isInstanceOf(IllegalStateException.class);
         assertThat(refunds.findById(id).orElseThrow().getStatus()).isEqualTo(Refund.Status.COMPLETED);
@@ -79,6 +91,8 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
             assertThat(refund.getPgRefundId()).isEqualTo(success ? "pg-concurrent" : null);
             assertThat(refund.getFailureReason()).isEqualTo(success ? null : "declined");
             assertThat(refund.getVersion()).isEqualTo(1L);
+            assertLineStatus(refund, success ? OrderItem.OrderItemStatus.CANCELLED
+                    : OrderItem.OrderItemStatus.CONFIRMED);
             assertThat(orders.findById(refund.getOrderId()).orElseThrow().getRefundedAmount())
                     .isEqualByComparingTo(success ? "10" : "0");
         } finally {
@@ -119,6 +133,7 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(refunds.findById(id).orElseThrow().getStatus()).isEqualTo(Refund.Status.REQUESTED);
         assertThat(orders.findById(orderId).orElseThrow().getRefundedAmount()).isEqualByComparingTo("95");
+        assertLineStatus(refunds.findById(id).orElseThrow(), OrderItem.OrderItemStatus.CONFIRMED);
     }
 
     @Test
@@ -130,6 +145,8 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
         var replay = refunds.findById(id).orElseThrow();
         assertThat(replay.getFailureReason()).isEqualTo("first decline");
         assertThat(replay.getProcessedAt()).isEqualTo(first.getProcessedAt());
+        assertLineStatus(replay, replay.getStatus() == Refund.Status.COMPLETED
+                ? OrderItem.OrderItemStatus.CANCELLED : OrderItem.OrderItemStatus.CONFIRMED);
         assertThat(replay.getVersion()).isEqualTo(first.getVersion());
         assertThatThrownBy(() -> results.record(id, PgClient.PgResult.success("conflict")))
                 .isInstanceOf(IllegalStateException.class);
@@ -149,4 +166,13 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(refunds.findById(id).orElseThrow().getStatus()).isEqualTo(Refund.Status.REQUESTED);
     }
+    private void assertLineStatus(Refund refund, OrderItem.OrderItemStatus expected) {
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            var order = orders.findById(refund.getOrderId()).orElseThrow();
+            assertThat(order.getOrderItems().stream()
+                    .filter(item -> item.getOrderItemId().equals(refund.getOrderItemId()))
+                    .findFirst().orElseThrow().getStatus()).isEqualTo(expected);
+        });
+    }
+
 }

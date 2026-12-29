@@ -25,7 +25,7 @@ public class RefundResultService {
         if (result.success()) {
             refund.complete(result.transactionId());
             if (firstResult) {
-                orderRefunds.accumulate(refund.getOrderId(), refund.getAmount());
+                orderRefunds.accumulate(refund.getOrderId(), refund.getOrderItemId(), refund.getAmount());
             }
         } else refund.fail(result.failureReason());
         return new RefundPreparationService.PreparedRefund(refund.getRefundId(), refund.getStatus());
