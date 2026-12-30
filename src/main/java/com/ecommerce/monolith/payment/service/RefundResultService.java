@@ -3,6 +3,8 @@ package com.ecommerce.monolith.payment.service;
 import com.ecommerce.monolith.payment.client.PgClient;
 import com.ecommerce.monolith.order.service.OrderRefundAccumulationService;
 import com.ecommerce.monolith.payment.entity.Refund;
+import com.ecommerce.monolith.payment.entity.RefundReconciliationTask;
+import com.ecommerce.monolith.payment.repository.RefundReconciliationTaskRepository;
 import com.ecommerce.monolith.payment.repository.RefundRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -15,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class RefundResultService {
     private final RefundRepository refunds;
     private final OrderRefundAccumulationService orderRefunds;
+    private final RefundReconciliationTaskRepository reconciliationTasks;
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public RefundPreparationService.PreparedRefund record(Long refundId, PgClient.PgResult result) {
@@ -27,7 +30,12 @@ public class RefundResultService {
             if (firstResult) {
                 orderRefunds.accumulate(refund.getOrderId(), refund.getOrderItemId(), refund.getAmount());
             }
-        } else refund.fail(result.failureReason());
+        } else {
+            refund.fail(result.failureReason());
+            if (firstResult) {
+                reconciliationTasks.save(RefundReconciliationTask.fromFailedRefund(refund));
+            }
+        }
         return new RefundPreparationService.PreparedRefund(refund.getRefundId(), refund.getStatus());
     }
 }

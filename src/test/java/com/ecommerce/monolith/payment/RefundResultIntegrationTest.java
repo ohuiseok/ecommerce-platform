@@ -23,6 +23,7 @@ import static org.assertj.core.api.Assertions.*;
 
 class RefundResultIntegrationTest extends AbstractIntegrationTest {
     @Autowired RefundRepository refunds;
+    @Autowired com.ecommerce.monolith.payment.repository.RefundReconciliationTaskRepository reconciliationTasks;
     @Autowired OrderRepository orders;
     @Autowired RefundResultService results;
     @Autowired PlatformTransactionManager transactions;
@@ -91,6 +92,7 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
             assertThat(refund.getPgRefundId()).isEqualTo(success ? "pg-concurrent" : null);
             assertThat(refund.getFailureReason()).isEqualTo(success ? null : "declined");
             assertThat(refund.getVersion()).isEqualTo(1L);
+            assertThat(reconciliationTasks.findByRefundId(id).isPresent()).isEqualTo(!success);
             assertLineStatus(refund, success ? OrderItem.OrderItemStatus.CANCELLED
                     : OrderItem.OrderItemStatus.CONFIRMED);
             assertThat(orders.findById(refund.getOrderId()).orElseThrow().getRefundedAmount())
@@ -144,6 +146,11 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
         results.record(id, PgClient.PgResult.failure("replayed decline"));
         var replay = refunds.findById(id).orElseThrow();
         assertThat(replay.getFailureReason()).isEqualTo("first decline");
+        var task = reconciliationTasks.findByRefundId(id).orElseThrow();
+        assertThat(task.getReason()).isEqualTo("first decline");
+        assertThat(task.getCreatedAt()).isEqualTo(first.getProcessedAt());
+        assertThat(task.getStatus()).isEqualTo(
+                com.ecommerce.monolith.payment.entity.RefundReconciliationTask.Status.OPEN);
         assertThat(replay.getProcessedAt()).isEqualTo(first.getProcessedAt());
         assertLineStatus(replay, replay.getStatus() == Refund.Status.COMPLETED
                 ? OrderItem.OrderItemStatus.CANCELLED : OrderItem.OrderItemStatus.CONFIRMED);
@@ -165,6 +172,18 @@ class RefundResultIntegrationTest extends AbstractIntegrationTest {
         assertThatThrownBy(() -> results.record(id, PgClient.PgResult.success("")))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThat(refunds.findById(id).orElseThrow().getStatus()).isEqualTo(Refund.Status.REQUESTED);
+        assertThat(reconciliationTasks.findByRefundId(id)).isEmpty();
+    }
+
+    @Test
+    void failedResultAndTaskCommitEvenWhenCallerRollsBack() {
+        Long id = prepare();
+        assertThatThrownBy(() -> new TransactionTemplate(transactions).execute(status -> {
+            results.record(id, PgClient.PgResult.failure("declined"));
+            throw new IllegalStateException("caller rollback");
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(refunds.findById(id).orElseThrow().getStatus()).isEqualTo(Refund.Status.FAILED);
+        assertThat(reconciliationTasks.findByRefundId(id)).isPresent();
     }
     private void assertLineStatus(Refund refund, OrderItem.OrderItemStatus expected) {
         new TransactionTemplate(transactions).executeWithoutResult(status -> {
